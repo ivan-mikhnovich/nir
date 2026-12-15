@@ -106,6 +106,20 @@ def test_control_has_nir_capacity_initialization_and_numerical_output(
         torch.testing.assert_close(model(x, (adj, adj)), expected)
 
 
+@pytest.mark.parametrize("depth", [1, 2])
+def test_mlp_is_nodewise_and_matches_the_full_self_only_network(depth):
+    x = torch.arange(-6, 6, dtype=torch.float32).reshape(3, 4)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(42)
+        model = HierarchyEncoder(4, depth, dropout=0).eval()
+    with torch.no_grad():
+        encoded = model(x, ())
+        # Neighbours cannot affect the output, even through the second block.
+        torch.testing.assert_close(encoded[:1], model(x[:1], ()))
+        identity = torch.eye(len(x))
+        torch.testing.assert_close(encoded, model(x, (identity, identity)))
+
+
 def test_directed_two_hop_propagation_and_frozen_first_messages(taxonomy):
     tax = taxonomy({"a": [], "b": ["a"], "c": ["b"]})
     p, c, _ = topology(tax, None)

@@ -1,4 +1,8 @@
-"""Measure neighbour identity, edge direction and GraphSAGE depth on OAEI Conference."""
+"""Compare GraphSAGE variants or train the matched node-wise MLP on OAEI Conference.
+
+Run `uv run --frozen python -m src.runners.gnn_hierarchy --mlp` to train only
+the MLP controls and write results/gnn-hierarchy/mlp.json.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +12,7 @@ import json
 import os
 import random
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -175,8 +179,36 @@ def summarize(rows: list[dict]) -> dict:
     }
 
 
+def _graph_variants(
+    taxes: dict[str, Taxonomy], nodes: Nodes, device: torch.device, audit: dict
+) -> Iterator[tuple[dict, tuple[torch.Tensor, ...]]]:
+    """Build only the current rewiring's operators, shared by both depths."""
+    for seed in (None, *REWIRES):
+        graphs = [topology(taxes[name], seed) for name in nodes.ids]
+        audit["original" if seed is None else str(seed)] = {
+            name: g[2] for name, g in zip(nodes.ids, graphs, strict=True)
+        }
+        parent = torch.block_diag(*(g[0] for g in graphs)).to(device)
+        child = torch.block_diag(*(g[1] for g in graphs)).to(device)
+        for directed in (False, True):
+            ops = (parent, child) if directed else ((parent + child) * 0.5,)
+            yield (
+                {
+                    "kind": "GraphSAGE",
+                    "rewire_seed": seed,
+                    "directed": directed,
+                },
+                ops,
+            )
+
+
 def run(
-    device: torch.device, epochs: int, limit: int, feature_file: Path
+    device: torch.device,
+    epochs: int,
+    limit: int,
+    feature_file: Path,
+    *,
+    mlp: bool = False,
 ) -> dict:
     taxes = load_taxonomies(DATA)
     gold = [
@@ -203,67 +235,72 @@ def run(
         training_samples([gold[i] for i in train], nodes, epochs, device)
         for train, _, _ in split
     ]
-    normalized = F.normalize(x, dim=1)
-    baseline = [predict(normalized, nodes, a.source, a.target) for a in gold]
-    rows = [
-        evaluate_fold(
-            [(baseline[i], gold[i]) for i in val], baseline[test], gold[test]
-        )
-        for _, val, test in split
-    ]
-    runs = [
-        {
-            "kind": "MiniLM",
-            "parameters": 0,
-            "macro": summarize(rows),
-            "folds": rows,
-        }
-    ]
+    runs = []
     audit = {}
-    for seed in (None, *REWIRES):
-        graphs = [topology(taxes[name], seed) for name in nodes.ids]
-        audit["original" if seed is None else str(seed)] = {
-            name: g[2] for name, g in zip(nodes.ids, graphs, strict=True)
-        }
-        parent = torch.block_diag(*(g[0] for g in graphs)).to(device)
-        child = torch.block_diag(*(g[1] for g in graphs)).to(device)
-        for directed in (False, True):
-            ops = (parent, child) if directed else ((parent + child) * 0.5,)
-            first = tuple(op @ x for op in ops)
-            for depth in (1, 2):
-                rows = []
-                for (_, val, test), samples in zip(
-                    split, train_sets, strict=True
-                ):
-                    z, params = fit(x, ops, first, samples, depth)
-                    valid = [
-                        (
-                            predict(z, nodes, gold[i].source, gold[i].target),
-                            gold[i],
-                        )
-                        for i in val
-                    ]
-                    predicted = predict(
-                        z, nodes, gold[test].source, gold[test].target
+    if mlp:
+        variants = [({"kind": "MLP"}, ())]
+    else:
+        normalized = F.normalize(x, dim=1)
+        baseline = [
+            predict(normalized, nodes, a.source, a.target) for a in gold
+        ]
+        rows = [
+            evaluate_fold(
+                [(baseline[i], gold[i]) for i in val],
+                baseline[test],
+                gold[test],
+            )
+            for _, val, test in split
+        ]
+        runs.append(
+            {
+                "kind": "MiniLM",
+                "parameters": 0,
+                "macro": summarize(rows),
+                "folds": rows,
+            }
+        )
+        variants = _graph_variants(taxes, nodes, device, audit)
+
+    for config, ops in variants:
+        first = tuple(op @ x for op in ops)
+        for depth in (1, 2):
+            rows = []
+            for (_, val, test), samples in zip(split, train_sets, strict=True):
+                z, params = fit(x, ops, first, samples, depth)
+                valid = [
+                    (
+                        predict(z, nodes, gold[i].source, gold[i].target),
+                        gold[i],
                     )
-                    rows.append(evaluate_fold(valid, predicted, gold[test]))
-                macro = summarize(rows)
-                runs.append(
-                    {
-                        "kind": "GraphSAGE",
-                        "rewire_seed": seed,
-                        "directed": directed,
-                        "depth": depth,
-                        "parameters": params,
-                        "macro": macro,
-                        "folds": rows,
-                    }
+                    for i in val
+                ]
+                predicted = predict(
+                    z, nodes, gold[test].source, gold[test].target
                 )
-                print(
-                    f"seed={seed} directed={directed} layers={depth} "
-                    f"F1={macro['raw']['f1']:.4f} calibrated={macro['calibrated']['f1']:.4f}",
-                    flush=True,
+                rows.append(evaluate_fold(valid, predicted, gold[test]))
+            macro = summarize(rows)
+            runs.append(
+                {
+                    **config,
+                    "depth": depth,
+                    "parameters": params,
+                    "macro": macro,
+                    "folds": rows,
+                }
+            )
+            label = (
+                "MLP"
+                if mlp
+                else (
+                    f"seed={config['rewire_seed']} directed={config['directed']}"
                 )
+            )
+            print(
+                f"{label} layers={depth} F1={macro['raw']['f1']:.4f} "
+                f"calibrated={macro['calibrated']['f1']:.4f}",
+                flush=True,
+            )
     files = sorted(DATA.glob("*.json"))
     return {
         "protocol": {
@@ -275,7 +312,7 @@ def run(
                 for f in files
             },
             "seed": SEED,
-            "rewires": REWIRES,
+            "rewires": [] if mlp else REWIRES,
             "epochs": epochs,
             "negatives_per_positive": NEGATIVES,
             "dropout": DROPOUT,
@@ -311,31 +348,49 @@ def main() -> None:
     parser.add_argument(
         "--features", type=Path, default=OUT / "name-features.npz"
     )
-    parser.add_argument("--output", type=Path, default=OUT / "experiment.json")
+    parser.add_argument(
+        "--mlp",
+        action="store_true",
+        help="Train only the two matched MLP controls, without graph operators.",
+    )
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument("--fold-limit", type=int, default=21)
     args = parser.parse_args()
     if args.epochs < 1 or not 1 <= args.fold_limit <= 21:
         parser.error("expected positive epochs and one to 21 test folds")
+    graph_file = OUT / "experiment.json"
+    mlp_file = OUT / "mlp.json"
+    default = mlp_file if args.mlp else graph_file
+    output = args.output or default
+    other = graph_file if args.mlp else mlp_file
+    if output.resolve() == other.resolve():
+        parser.error(
+            "choose an output that does not overwrite the other experiment"
+        )
     if (
         args.epochs != EPOCHS or args.fold_limit != 21
-    ) and args.output == OUT / "experiment.json":
+    ) and output.resolve() == default.resolve():
         parser.error("specify --output for a nonstandard run")
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
     torch.use_deterministic_algorithms(True)
     torch.set_num_threads(2)
     result = run(
-        torch.device(args.device), args.epochs, args.fold_limit, args.features
+        torch.device(args.device),
+        args.epochs,
+        args.fold_limit,
+        args.features,
+        mlp=args.mlp,
     )
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
         json.dumps(
             result, ensure_ascii=False, allow_nan=False, separators=(",", ":")
         )
         + "\n"
     )
     print(
-        f"Saved {len(result['runs'])} conditions × {len(result['splits'])} folds to {args.output}"
+        f"Saved {len(result['runs'])} conditions × {len(result['splits'])} folds to {output}"
     )
 
 

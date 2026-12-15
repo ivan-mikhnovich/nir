@@ -179,6 +179,31 @@ LLM-эксперименты требуют ключей и запускаютс
 кэшируются в `results/`, поэтому повторять их для сборки таблиц не нужно;
 `make compare` печатает таблицу прямо из кэша.
 
+## Влияние связей между классами на результаты GraphSAGE
+
+В отдельном эксперименте на OAEI Conference сравнили GraphSAGE на исходных
+графах и на графах с переставленными рёбрами. Для сравнения без графа
+обучили многослойный перцептрон (MLP) на тех же признаках MiniLM.
+В каждом из 21 разбиения использовали 16 пар онтологий для обучения,
+4 — для выбора порога и 1 — для оценки F1.
+
+Из корня репозитория загрузите признаки MiniLM через Git LFS и установите зависимости:
+
+```bash
+git lfs pull --include="results/gnn-hierarchy/name-features.npz"
+uv sync --frozen
+```
+
+Запустите оба эксперимента. Для запуска на процессоре замените `cuda:0` на `cpu`.
+
+```bash
+uv run --frozen python -m src.runners.gnn_hierarchy --device cuda:0 --output /tmp/gnn-hierarchy.json
+uv run --frozen python -m src.runners.gnn_hierarchy --device cuda:0 --mlp --output /tmp/gnn-mlp.json
+```
+
+Сравните результаты с сохранёнными прогнозами и метриками:
+[MiniLM и GraphSAGE](results/gnn-hierarchy/experiment.json) и [MLP](results/gnn-hierarchy/mlp.json).
+
 ## Дополнительный эксперимент Jev
 
 Отдельный эксперимент четвёртого октября 2026 года: `typesafe/jev-1.13` через

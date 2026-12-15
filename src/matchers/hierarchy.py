@@ -124,19 +124,20 @@ class HierarchyEncoder(nn.Module):
         ops: tuple[Tensor, ...],
         first_messages: tuple[Tensor, ...] | None = None,
     ) -> Tensor:
-        """Encode with (undirected,) or (parents, children); do not L2-normalize."""
-        if len(ops) not in (1, 2):
-            raise ValueError(
-                "expected one undirected or two directed operators"
-            )
+        """Use () for the node-wise MLP, (undirected,) or (parents, children)."""
+        if len(ops) > 2:
+            raise ValueError("expected at most two graph operators")
         if first_messages is not None and len(first_messages) != len(ops):
             raise ValueError("expected one cached first message per operator")
         for layer in self.gnn_layers:
-            messages = (
-                first_messages
-                if first_messages is not None
-                else tuple(op @ x for op in ops)
-            )
+            if not ops:
+                # Two projections of the same row form a single 2×width MLP
+                # hidden layer. Keep the graph model's exact initialization.
+                messages = (x,)
+            elif first_messages is not None:
+                messages = first_messages
+            else:
+                messages = tuple(op @ x for op in ops)
             x = layer(x, messages)
             first_messages = None
         return self.output_proj(x)
