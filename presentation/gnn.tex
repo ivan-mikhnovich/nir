@@ -1,0 +1,606 @@
+% Сборка из presentation/: lualatex gnn.tex && lualatex gnn.tex.
+\documentclass[aspectratio=169,11pt]{beamer}
+
+\usepackage{lmodern}
+\usepackage{fontspec}
+\usepackage{polyglossia}
+\setmainlanguage{russian}
+\setotherlanguage{english}
+\tracinglostchars=3
+\defaultfontfeatures{Ligatures=TeX}
+\setmainfont{Noto Serif}
+\setsansfont{Noto Sans}
+\setmonofont{Noto Sans Mono}[Scale=MatchLowercase]
+\usepackage{mathtools}
+\usepackage{booktabs,colortbl}
+\usepackage{hse-theme}
+\usetikzlibrary{arrows.meta,calc}
+\hypersetup{bookmarksopen=true,bookmarksdepth=0,
+  pdftitle={Сопоставление таксономий с помощью GraphSAGE},
+  pdfauthor={Иван Михнович},colorlinks=true,linkcolor=hsenavy,urlcolor=hseblue}
+
+\title[Сопоставление таксономий с помощью GraphSAGE]{Сопоставление таксономий\\с помощью GraphSAGE}
+\subtitle{Проект по курсу «Графовые нейронные сети»\\На основе курсовой работы первого курса магистратуры}
+\author{Иван Михнович}
+\institute{НИУ ВШЭ --- Санкт-Петербург\\Магистратура «Машинное обучение и анализ данных»}
+\date{16 декабря 2026 года}
+
+\colorlet{pale}{hsecyan!9!white}
+\colorlet{wire}{hseblue!68!white}
+\setbeamercolor{conclusion}{fg=hsenavy,bg=pale}
+\newcommand{\conclusion}[1]{\par\smallskip
+  \begin{beamercolorbox}[wd=\textwidth,sep=1.8mm]{conclusion}#1\end{beamercolorbox}}
+\newcommand{\captionfont}{\fontsize{9}{11}\selectfont}
+\newcommand{\tagline}[1]{{\color{hseblue}\bfseries #1}}
+\newcommand{\relu}{\operatorname{ReLU}}
+\newcommand{\markslide}[1]{\pdfbookmark[0]{\insertframenumber. #1}{gnn-\insertframenumber}}
+\renewcommand{\hseframenumber}{\insertframenumber~/~\insertmainframenumber}
+\newcommand{\plainnumber}[1]{%
+  \begin{tikzpicture}[remember picture,overlay]
+    \node[anchor=north east,inner sep=0pt,text=#1] at
+      ([xshift=-.08431\paperwidth,yshift=-.078\paperheight]current page.north east)
+      {\usebeamerfont{page number in head/foot}\hseframenumber};
+  \end{tikzpicture}%
+}
+\tikzset{
+  class/.style={draw=wire,fill=white,rounded corners=1.1mm,minimum height=7mm,
+    inner xsep=2.2mm,inner ysep=0.7mm,font=\fontsize{10}{12}\selectfont},
+  focus/.style={class,fill=hsenavy,draw=hsenavy,text=white,font=\bfseries},
+  edge/.style={-{Stealth[length=2mm,width=1.6mm]},draw=wire,line width=.8pt},
+  legend/.style={font=\captionfont\bfseries,text=hseblue},
+  source/.style={class,fill=pale,draw=hseblue!70},
+  target/.style={class,fill=hseorange!12,draw=hseorange!85!black},
+  match/.style={draw=good,line width=1.05pt,dash pattern=on 3pt off 2pt},
+  branch/.style={edge,draw=hsenavy!65,rounded corners=.9mm},
+  flow/.style={edge,draw=hseblue,line width=1pt}}
+
+\begin{document}
+
+\begin{frame}[plain]
+  \markslide{Сопоставление таксономий с помощью GraphSAGE}
+  \titlepage
+  \plainnumber{hsenavy}
+\end{frame}
+
+\begin{frame}{Сопоставление онтологий (Ontology Matching)}
+  \markslide{Сопоставление онтологий (Ontology Matching)}
+  Онтология формально описывает предметную область: классы объектов,
+  их свойства и отношения.
+  \par\medskip
+  \textbf{Задача:} найти семантические соответствия между сущностями двух онтологий.
+  \par\medskip
+  \centering
+  \begin{tikzpicture}[x=1mm,y=1mm]
+    \node[legend,anchor=east] at (0,7) {CMT};
+    \node[legend,anchor=east] at (0,-7) {ConfTool};
+    \node[source,minimum width=30mm] (paper) at (23,7) {Paper};
+    \node[target,minimum width=30mm] (contrib) at (23,-7) {Contribution};
+    \node[source,minimum width=27mm] (authorA) at (103,7) {Author};
+    \node[target,minimum width=27mm] (authorB) at (103,-7) {Author};
+    \draw[edge] (paper) -- node[midway,fill=white,text=hseblue] (has) {hasAuthor} (authorA);
+    \draw[edge] (contrib) -- node[midway,fill=white,text=hseblue] (written) {writtenBy} (authorB);
+    \draw[match] (paper) -- (contrib);
+    \draw[match] (has) -- (written);
+    \draw[match] (authorA) -- (authorB);
+  \end{tikzpicture}
+  \par\medskip
+  {\captionfont Две системы подачи статей. Зелёный пунктир связывает эквивалентные классы и свойства.\par}
+  \conclusion{Такие соответствия позволяют выполнить один запрос об авторах статей в двух базах с разными схемами данных.}
+\end{frame}
+
+\begin{frame}{Сопоставление таксономий (Taxonomy Matching)}
+  \markslide{Сопоставление таксономий (Taxonomy Matching)}
+  Из каждой онтологии берём только \textbf{таксономию} — граф классов с отношением
+  «подкласс». Свойства вроде \textit{hasAuthor} в граф не входят.
+  \par\medskip
+  \centering
+  \begin{tikzpicture}[x=1mm,y=1mm]
+    \node[legend] at (-59,10) {CMT};
+    \node[legend] at (59,10) {ConfTool};
+    \node[source,minimum width=25mm,font=\bfseries] (paper) at (-34,10) {Paper};
+    \node[target,minimum width=29mm] (contrib) at (34,10) {Contribution};
+    \node[source] (abstract) at (-56,-10) {PaperAbstract};
+    \node[source] (full) at (-22,-10) {PaperFullVersion};
+    \node[target,minimum width=23mm,font=\bfseries] (article) at (22,-10) {Paper};
+    \node[target,minimum width=23mm] (poster) at (56,-10) {Poster};
+    \draw[branch] (paper.south) -- (abstract.north);
+    \draw[branch] (paper.south) -- (full.north);
+    \draw[branch] (contrib.south) -- (article.north);
+    \draw[branch] (contrib.south) -- (poster.north);
+    \draw[match] (paper) -- (contrib);
+    \draw[match] (full) -- (article);
+  \end{tikzpicture}
+  \par\medskip
+  {\captionfont Стрелки идут от родителя к подклассу. Пунктир — фрагмент эталона OAEI для CMT и ConfTool.\par}
+  \conclusion{\textbf{Вход:} два графа $G_1$ и $G_2$ с названиями классов.\\
+    \textbf{Выход:} множество пар эквивалентных классов $M\subseteq V_1\times V_2$.}
+\end{frame}
+
+\begin{frame}{OAEI 2025: Conference Track}
+  \markslide{OAEI 2025: Conference Track}
+  \tagline{\href{https://oaei.ontologymatching.org/2025/}{Ontology Alignment Evaluation Initiative (OAEI)}}\par
+  С 2004 года OAEI ежегодно сравнивает системы сопоставления онтологий.
+  \par\medskip
+  В треке \textbf{Conference} 16 онтологий об организации научных конференций.
+  Эталонная разметка охватывает семь онтологий (21 пара).
+  \par\medskip
+  \tagline{\href{https://oaei.ontologymatching.org/2025/results/conference/eval.html}{Лучшие результаты на Conference в 2025 году}}
+  \par\smallskip
+  \centering
+  \begin{tabular}{@{}llr@{}}
+    \toprule
+    Что оценивали & Система & micro-F1 \\
+    \midrule
+    Только классы, исходный эталон & Matcha & 0,74 \\
+    Классы и свойства, уточнённый эталон & ALIN & 0,65 \\
+    \bottomrule
+  \end{tabular}
+  \par\medskip
+  \conclusion{В проекте я обучал сеть на части разметки Conference.
+    \href{https://oaei.ontologymatching.org/doc/oaei-rules.2.html}{Правила соревнования} исключают обучение на тестовых данных OAEI.}
+\end{frame}
+
+\begin{frame}{Семь таксономий из Conference Track}
+  \markslide{Семь таксономий из Conference Track}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{.55\textwidth}
+      \centering
+      \setlength{\tabcolsep}{6pt}
+      \renewcommand{\arraystretch}{1.05}
+      \begin{tabular}{@{}lrr@{}}
+        \toprule
+        Таксономия & Вершин & Рёбер \\
+        \midrule
+        CMT & 29 & 24 \\
+        ConfTool (confOf) & 38 & 31 \\
+        Sofsem (conference) & 59 & 46 \\
+        EDAS & 103 & 83 \\
+        EKAW & 73 & 71 \\
+        IASTED & 140 & 130 \\
+        SIGKDD & 49 & 39 \\
+        \midrule
+        \textbf{Всего} & \textbf{491} & \textbf{424} \\
+        \bottomrule
+      \end{tabular}
+    \end{column}
+    \begin{column}{.415\textwidth}
+      \tagline{Вход GraphSAGE}\par
+      Вершина обозначает класс. Ребро связывает его с непосредственным подклассом.
+      \par\bigskip
+      \tagline{Эталон}\par
+      \texttt{ra1} — исходная разметка OAEI. Из неё я взял соответствия между классами.
+      \par\medskip
+      В рабочей выборке \textbf{258 пар классов}.
+    \end{column}
+  \end{columns}
+  \par\medskip
+  {\captionfont Размеры графов после обработки OWL. Петли, которые добавляет сеть, в таблицу не входят.\par}
+\end{frame}
+
+\begin{frame}{Разные названия, сходное окружение}
+  \markslide{Разные названия, сходное окружение}
+  \centering
+  \begin{tikzpicture}[x=1mm,y=.85mm]
+    \node[legend] at (-62,20) {confOf};
+    \node[legend] at (62,20) {ekaw};
+    \node[source,minimum width=21mm] (rootL) at (-41,20) {Event};
+    \node[target,minimum width=21mm] (rootR) at (41,20) {Event};
+    \node[focus,minimum width=37mm] (work) at (-41,9) {Working event};
+    \node[focus,minimum width=37mm] (science) at (41,9) {Scientific Event};
+    \draw[branch] (rootL) -- (work);
+    \draw[branch] (rootR) -- (science);
+    \draw[match] (rootL) -- (rootR);
+    \draw[match,line width=1.5pt] (work) -- (science);
+    \foreach \y/\key/\name in {-2/w/Workshop,-13/c/Conference,-24/t/Tutorial}{
+      \node[source,minimum width=27mm] (L\key) at (-23,\y) {\name};
+      \node[target,minimum width=27mm] (R\key) at (23,\y) {\name};
+      \draw[match] (L\key) -- (R\key);
+    }
+    \node[target,align=center,font=\captionfont,minimum width=27mm] (talk) at (54,-24)
+      {Individual\\Presentation};
+    \draw[branch] (work.south -| -54,0) |- (Lt.west);
+    \draw[branch] (science.south -| 54,0) -- (talk.north);
+    \foreach \key in {w,c}{
+      \draw[branch] (-54,0 |- L\key) -- (L\key.west);
+      \draw[branch] (54,0 |- R\key) -- (R\key.east);
+    }
+    \draw[branch] (talk.west) -- (Rt.east);
+  \end{tikzpicture}
+  \par\smallskip
+  {\captionfont Стрелка ведёт от родителя к подклассу. Пунктир — эталонное соответствие OAEI.\par}
+  \conclusion{\textbf{Гипотеза:} сходство соседей помогает GraphSAGE сопоставить эти классы.}
+\end{frame}
+
+\begin{frame}{Как GraphSAGE обновляет вектор класса}
+  \markslide{Как GraphSAGE обновляет вектор класса}
+  MiniLM без дообучения даёт каждому классу вектор из 384 координат.
+  Взвешенные суммы сообщений от родителей и детей сохраняют эту размерность.
+  \par\smallskip
+  \centering
+  \begin{tikzpicture}[x=1mm,y=.93mm]
+    \foreach \y/\labelname/\varname/\outdim/\shade in
+      {10/Сам класс/a/384/hsenavy,0/Родители/p/192/hseblue,-10/Дети/c/192/good}{
+      \node[anchor=west] at (0,\y) {\labelname};
+      \node[class,minimum width=16mm] (in\varname) at (39,\y) {384};
+      \node[minimum width=23mm,minimum height=7mm,rounded corners=1mm,
+        fill=\shade,text=white] (out\varname) at (91,\y) {$\varname_v$: \outdim};
+      \draw[edge] (in\varname) -- node[above,font=\captionfont] {проекция} (out\varname);
+    }
+    \draw[wire,thick] (106,3.5) -- (108,3.5) -- (108,-13.5) -- (106,-13.5);
+    \node[align=left,anchor=west,font=\captionfont] at (110,-5) {384 координаты\\для соседей};
+  \end{tikzpicture}
+  \par\medskip
+  $h'_v=h_v+\varphi([a_v\Vert p_v\Vert c_v]),\quad
+    \varphi(t)=\relu(tW+b),\quad W\in\mathbb{R}^{768\times384}.$
+  \conclusion{При совместной обработке у соседей одна проекция $384\to384$.
+    Две проекции $384\to192$ сохраняют то же число параметров.}
+\end{frame}
+
+\begin{frame}{Как сеть учится сопоставлять классы}
+  \markslide{Как сеть учится сопоставлять классы}
+  \centering
+  \begin{tikzpicture}[x=1mm,y=1mm]
+    \foreach \y/\name/\letter in {5.5/confOf/u,-5.5/ekaw/v}{
+      \node[class,minimum width=24mm] (g\letter) at (0,\y) {\name};
+      \node[focus,minimum width=34mm] (f\letter) at (39,\y) {GraphSAGE $f_\theta$};
+      \draw[edge] (g\letter) -- (f\letter);
+      \node (z\letter) at (69,\y) {$z_\letter$};
+      \draw[edge] (f\letter) -- (z\letter);
+    }
+    \node[class,fill=pale,minimum width=41mm,minimum height=11mm] (score) at (104,0)
+      {$s_{uv}=\cos(z_u,z_v)$};
+    \draw[edge] (zu) -- (score.west);
+    \draw[edge] (zv) -- (score.west);
+  \end{tikzpicture}
+  \par
+  Веса $\theta$ общие. Суммируем две средние квадратичные ошибки (MSE).
+  \setlength{\abovedisplayskip}{4pt}
+  \setlength{\belowdisplayskip}{4pt}
+  \[
+    \mathcal L=\underbrace{\frac{1}{|P|}\sum_{(u,v)\in P}(1-s_{uv})^2}_{\text{Эталонные пары: цель 1}}
+    +\underbrace{\frac{1}{|N|}\sum_{(u,v)\in N}s_{uv}^2}_{\text{Отрицательные пары: цель 0}} .
+  \]
+  На каждую эталонную пару приходится три отрицательных примера.
+  \conclusion{\textbf{Отбор:} рассматриваем пары с $s_{uv}\geq\tau$ по убыванию сходства.
+    Добавляем пару в ответ, если оба класса ещё свободны.}
+\end{frame}
+
+\begin{frame}{Кросс-валидация по парам таксономий}
+  \markslide{Кросс-валидация по парам таксономий}
+  Один раз перемешиваем 21 пару с \texttt{seed = 42}. Обходим список по кругу.
+  \par\smallskip
+  \centering
+  \begin{tikzpicture}[x=1mm,y=.94mm]
+    \foreach \y/\start/\labelname in {0/0/Шаг 1,-7/1/Шаг 2}{
+      \node[anchor=east,font=\captionfont] at (-1,\y) {\labelname};
+      \foreach \i in {0,...,20}{
+        \fill[hsenavy] (\i*5.8,\y-2.5) rectangle ++(5,5);
+      }
+      \fill[good] (\start*5.8,\y-2.5) rectangle ++(5,5);
+      \foreach \j in {1,...,4}{
+        \fill[hsecyan] ({(\start+\j)*5.8},\y-2.5) rectangle ++(5,5);
+      }
+    }
+    \foreach \x/\shade/\role in {0/good/1 — тест,29/hsecyan/4 — выбор порога,79/hsenavy/16 — обучение}{
+      \fill[\shade] (\x,-18) rectangle ++(4,4);
+      \node[anchor=west,font=\captionfont] at (\x+5,-16) {\role};
+    }
+  \end{tikzpicture}
+  \par\smallskip
+  Выбираем порог $\tau$ по максимуму среднего F1 на четырёх парах за тестовой.
+  \par\medskip
+  $\displaystyle F_1=\frac{2|M\cap R|}{|M|+|R|},\quad
+    \overline{F_1}=\frac{1}{21}\sum_{i=1}^{21}F_{1,i}.$
+  \quad $M$ — ответ, $R$ — эталон.
+  \conclusion{В каждом фолде обучаем GraphSAGE с нуля на 16 парах.
+    Тестируем новые сочетания знакомых таксономий.}
+\end{frame}
+
+\begin{frame}{С порогом GraphSAGE повысила F1 с 0,674 до 0,764}
+  \markslide{С порогом GraphSAGE повысила F1 с 0,674 до 0,764}
+  Средний F1 по 21 паре. Один слой GraphSAGE, родители и дети раздельно.
+  \par\medskip
+  \centering
+  \begingroup
+  \renewcommand{\arraystretch}{1.35}
+  \setlength{\tabcolsep}{12pt}
+  \begin{tabular}{lrr}
+    \toprule
+    Модель & Без порога & С порогом \\
+    \midrule
+    MiniLM без дообучения & 0,349 & 0,674 \\
+    \rowcolor{pale}
+    \textbf{MiniLM + GraphSAGE} & 0,357 & \textbf{0,764} \\
+    \midrule
+    Прирост F1 & +0,008 & \textcolor{good}{\textbf{+0,090}} \\
+    \bottomrule
+  \end{tabular}
+  \par\endgroup
+  \medskip
+  {\captionfont Для каждой модели порог выбирали на четырёх валидационных парах.\par}
+  \conclusion{С порогом у GraphSAGE \textbf{на 25 верных пар больше}
+    и \textbf{на 28 ложных меньше}, чем у MiniLM.}
+\end{frame}
+
+\begin{frame}{Как отделить эффект обучения от роли соседей?}
+  \markslide{Как отделить эффект обучения от роли соседей?}
+  \tagline{Без рёбер.} В многослойном перцептроне (MLP) вместо сообщения соседей
+  подаём вектор самого класса. Число параметров сохраняем.
+  \par\smallskip
+  \tagline{Замена соседей.} Меняем связи «родитель — подкласс» внутри таксономии.
+  \par\smallskip
+  \centering
+  \begin{tikzpicture}[x=1mm,y=.77mm]
+    \foreach \x/\head in {0/Выбираем два случайных ребра,76/Меняем подклассы местами}{
+      \begin{scope}[xshift=\x mm]
+        \node[legend] at (0,12) {\head};
+        \node[class,minimum width=29mm] (work\x) at (-16,4) {Working event};
+        \node[class,minimum width=29mm] (social\x) at (16,4) {Social event};
+        \node[class,minimum width=29mm] (shop\x) at (-16,-13) {Workshop};
+        \node[class,minimum width=29mm] (banq\x) at (16,-13) {Banquet};
+      \end{scope}
+    }
+    \draw[flow] (work0) -- (shop0);
+    \draw[flow] (social0) -- (banq0);
+    \draw[flow,draw=good] (work76.south) -- (banq76.north);
+    \draw[flow,draw=good,preaction={draw=white,line width=3pt,-}] (social76.south) -- (shop76.north);
+  \end{tikzpicture}
+  \par\smallskip
+  Повторяем обмен. У каждого класса остаётся столько же родителей и детей.
+  \conclusion{Так получаем три набора графов со случайными связями.
+    Эталонные соответствия между таксономиями сохраняем.}
+\end{frame}
+
+\begin{frame}{Что даёт обучение без графа?}
+  \markslide{Что даёт обучение без графа?}
+  Средний F1 по 21 паре после выбора порога. У MiniLM без дообучения — \textbf{0,674}.
+  \par\medskip
+  \centering
+  \begingroup
+  \renewcommand{\arraystretch}{1.2}
+  \setlength{\tabcolsep}{8pt}
+  \begin{tabular}{@{}llrr@{}}
+    \toprule
+    Модель & Обработка соседей & Один блок & Два блока \\
+    \midrule
+    MLP & Только свой вектор & \textbf{0,754} & 0,675 \\
+    GraphSAGE & Все соседи вместе & 0,754 & 0,651 \\
+    \rowcolor{pale}
+    GraphSAGE & Родители и дети раздельно & \textbf{0,764} & 0,629 \\
+    GraphSAGE & Раздельно, случайные рёбра & 0,751 & 0,662 \\
+    \bottomrule
+  \end{tabular}
+  \par\endgroup
+  \smallskip
+  {\captionfont Последняя строка — среднее по трём наборам графов со случайными соседями.\par}
+  \conclusion{Один блок MLP дал \textbf{+0,080} к F1 относительно MiniLM.
+    С раздельной обработкой родителей и детей GraphSAGE дала ещё \textbf{+0,010}.}
+\end{frame}
+
+\begin{frame}{Насколько важны связи между классами?}
+  \markslide{Насколько важны связи между классами?}
+  \centering
+  \begin{tikzpicture}[x=1mm,y=1mm]
+    \node[focus,minimum width=43mm] (a) at (-36,0) {Working event};
+    \node[focus,minimum width=43mm] (b) at (36,0) {Scientific Event};
+    \draw[match] (a) -- (b) node[midway,fill=white,text=good,font=\captionfont\bfseries] {эталон};
+    \foreach \x/\model/\score/\answer/\shiftcolor in {
+      -47/MiniLM/541/отклонена/hseblue,
+      0/MLP/955/принята/good,
+      47/GraphSAGE/967/принята/good}{
+      \node[legend] at (\x,-10) {\model};
+      \node[font=\Large\bfseries,text=\shiftcolor] at (\x,-17) {0,\score};
+      \node[font=\captionfont] at (\x,-24) {пара \answer};
+    }
+  \end{tikzpicture}
+  \par\smallskip
+  {\captionfont Косинусное сходство для одной пары классов. У всех моделей здесь порог 0,95.\par}
+  \par\medskip
+  \raggedright
+  \textbf{Соседи.} MLP нашёл эту пару без рёбер. Если исключить из среднего один
+  тест (ekaw и iasted), MLP опережает GraphSAGE.
+  \conclusion{\textbf{Глубина.} Второй слой снизил F1 при обоих способах агрегации на всех
+    четырёх наборах графов. У MLP второй блок тоже снизил F1.}
+\end{frame}
+
+\begin{frame}[plain]
+  \markslide{Спасибо за внимание!}
+  \hseclosing{Спасибо за внимание!}
+  \plainnumber{white}
+\end{frame}
+
+\appendix
+\renewcommand{\hseheadertext}{Дополнительные материалы}
+
+\begin{frame}{Точная формула слоя с двумя направлениями}
+  \markslide{Точная формула слоя с двумя направлениями}
+  $N_p(v)$ — родители, $N_c(v)$ — дети. Степень с петлёй: $d_v=1+|N_p(v)|+|N_c(v)|$.
+  \[
+    m_v^r=\frac{h_v}{d_v}+\sum_{u\in N_r(v)}\frac{2h_u}{\sqrt{d_vd_u}},\quad r\in\{p,c\}.
+  \]
+  Среднее $(m_v^p+m_v^c)/2$ даёт сообщение без разделения направлений.
+  \par\medskip
+  Для каждого преобразования $\varphi_j(t)=\relu(tW_j+b_j)$:
+  \[
+    h'_v=h_v+\varphi_o\!\left([\underbrace{\varphi_s(h_v)}_{384}\Vert
+    \underbrace{\varphi_p(m_v^p)}_{192}\Vert\underbrace{\varphi_c(m_v^c)}_{192}]\right).
+  \]
+  При обучении после сложения применяем dropout с вероятностью 0,5. После последнего слоя — линейная проекция и нормировка по $L_2$.
+\end{frame}
+
+\begin{frame}{Что изменил порог на паре confOf и ekaw?}
+  \markslide{Что изменил порог на паре confOf и ekaw?}
+  В confOf 38 классов, в ekaw — 73. В эталоне 20 соответствий.\\
+  Исходные связи, один слой, родители и дети раздельно.
+  \par\bigskip
+  \centering
+  \begingroup
+  \renewcommand{\arraystretch}{1.3}
+  \setlength{\tabcolsep}{15pt}
+  \begin{tabular}{lrrrr}
+    \toprule
+    Отбор & В ответе & Верных & Ложных & F1 \\
+    \midrule
+    Без порога & 38 & 18 & 20 & 0,621 \\
+    \rowcolor{pale}
+    $\tau=0{,}95$ & 17 & 16 & 1 & \textbf{0,865} \\
+    \bottomrule
+  \end{tabular}
+  \par\endgroup
+  \bigskip
+  $\displaystyle F_1=\frac{2\cdot16}{17+20}=\frac{32}{37}\approx0{,}865.$
+  \conclusion{Отбросили 19 ложных пар и две верные. Сеть и порядок кандидатов не менялись. Порог выбрали по четырём другим парам онтологий.}
+\end{frame}
+
+\begin{frame}{Средний F1: замена связей «родитель — подкласс»}
+  \markslide{Средний F1: замена связей «родитель — подкласс»}
+  В каждой таксономии многократно меняем местами концы двух случайных рёбер.
+  \par\smallskip
+  \centering
+  \begingroup
+  \fontsize{10}{11.8}\selectfont
+  \setlength{\aboverulesep}{.2ex}
+  \setlength{\belowrulesep}{.3ex}
+  \setlength{\tabcolsep}{7pt}
+  \begin{tabular}{lclrrrr}
+    \toprule
+    Порог & Слоёв & Агрегация & Исходные связи & \multicolumn{3}{c}{Случайные связи} \\
+    \cmidrule(lr){5-7}
+    & & & & Набор 1 & Набор 2 & Набор 3 \\
+    \midrule
+    Нет & 1 & Вместе & 0,353 & 0,359 & 0,359 & 0,360 \\
+        & 1 & Раздельно & 0,357 & 0,362 & 0,355 & 0,361 \\
+        & 2 & Вместе & 0,329 & 0,328 & 0,333 & 0,325 \\
+        & 2 & Раздельно & 0,334 & 0,333 & 0,337 & 0,330 \\
+    \midrule
+    Есть & 1 & Вместе & 0,754 & 0,747 & 0,752 & 0,766 \\
+    \rowcolor{pale}
+        & 1 & Раздельно & \textbf{0,764} & 0,743 & 0,752 & 0,758 \\
+        & 2 & Вместе & 0,651 & 0,669 & 0,670 & 0,679 \\
+        & 2 & Раздельно & 0,629 & 0,671 & 0,673 & 0,643 \\
+    \bottomrule
+  \end{tabular}
+  \par\endgroup
+  \smallskip
+  {\captionfont Сохраняем число родителей и детей у каждого класса и все эталонные пары между графами.\par}
+\end{frame}
+
+\begin{frame}{Как соотносятся результаты с OAEI 2025?}
+  \markslide{Как соотносятся результаты с OAEI 2025?}
+  \href{https://oaei.ontologymatching.org/2025/results/conference/eval.html}{\textbf{Официальный micro-F1:}}
+  M1 — классы, M3 — классы и свойства.
+  \par\smallskip
+  \centering
+  \begin{tabular}{@{}llrr@{}}
+    \toprule
+    Система & Метод & ra1-M1 & rar2-M3 \\
+    \midrule
+    StringEquiv & Совпадение имён & 0,64 & 0,53 \\
+    Agent-OM & Поиск и языковая модель & 0,72 & 0,61 \\
+    Matcha & Лексика и структура & \textbf{0,74} & 0,63 \\
+    ALIN & Синонимы и проверка через ChatGPT & 0,71 & \textbf{0,65} \\
+    \bottomrule
+  \end{tabular}
+  \par\smallskip
+  Из двух соответствий класса \texttt{cmt\#Conference} загрузчик оставил одно.\\
+  На полном ra1-M1 наш micro-F1 $=2\cdot180/(223+259)=0{,}747$.
+  \conclusion{Сравнивать 0,747 с результатами участников напрямую нельзя:
+    для обучения мы использовали часть разметки Conference.}
+\end{frame}
+
+\begin{frame}{Почему выбрали GraphSAGE?}
+  \markslide{Почему выбрали GraphSAGE?}
+  В моей реализации GraphSAGE признаки класса и сообщения соседей проходят
+  через разные матрицы. Я менял агрегацию соседей при том же числе параметров.
+  \par\medskip
+  \begin{itemize}
+    \item \textbf{GCN.} В базовом слое собственные признаки и сообщения соседей
+      входят в одну нормированную сумму.
+    \item \textbf{GAT.} Сеть сама учит, какой вес дать каждому соседу.
+      В эксперименте веса заданы степенями вершин.
+    \item \textbf{Графовый трансформер.} В Graphormer внимание охватывает весь граф.
+      При переносе готовых весов результат зависит и от данных предобучения.
+  \end{itemize}
+  \conclusion{Я проверял роль соседей в одной архитектуре.
+    GCN, GAT и графовые трансформеры на этом наборе не сравнивал.}
+\end{frame}
+
+\begin{frame}{Какие пары классов прошли один и тот же порог?}
+  \markslide{Какие пары классов прошли один и тот же порог?}
+  \textbf{confOf и ekaw:} обе пары верны. Один слой, родители и дети раздельно.
+  \par\smallskip
+  \centering
+  \begin{tikzpicture}[x=1mm,y=1mm]
+    \fill[pale] (98,-1) rectangle (141,25);
+    \draw[wire] (42,-1) -- (141,-1);
+    \foreach \x/\n in {42/91,56/92,70/93,84/94,98/95,112/96,126/97,140/98}{
+      \draw[wire] (\x,-1) -- ++(0,-1.2);
+      \node[font=\captionfont,anchor=north] at (\x,-2.5) {0,\n};
+    }
+    \draw[hsenavy,densely dashed,thick] (98,-1) -- (98,25);
+    \node[anchor=west,align=left,font=\bfseries] at (0,18) {Working event\\Scientific Event};
+    \node[anchor=west,align=left,font=\bfseries] at (0,5) {Member PC\\PC Member};
+    \foreach \y/\real/\one/\two/\three in {18/.967332/.929466/.939433/.947379,5/.920223/.959192/.969662/.971369}{
+      \draw[wire!45,thin] (42,\y) -- (141,\y);
+      \foreach \s in {\one,\two,\three}{\draw[hseblue,fill=white,line width=.9pt] ({42+1400*(\s-.91)},\y) circle[radius=1mm];}
+      \fill[good] ({42+1400*(\real-.91)},\y) circle[radius=1.8mm];
+    }
+    \fill[good] (10,-11) circle[radius=1.7mm];
+    \node[anchor=west,font=\captionfont] at (13,-11) {Исходные связи};
+    \draw[hseblue,fill=white,line width=.9pt] (50,-11) circle[radius=1mm];
+    \node[anchor=west,font=\captionfont] at (53,-11) {Случайные связи};
+    \draw[hsenavy,densely dashed,thick] (94,-11) -- (102,-11);
+    \node[anchor=west,font=\captionfont] at (103,-11) {Порог сходства};
+  \end{tikzpicture}
+  \conclusion{На исходных графах порог 0,95 прошла только первая пара.
+    Во всех трёх наборах со случайными соседями — только вторая.}
+\end{frame}
+
+\begin{frame}{Сколько верных соответствий изменилось?}
+  \markslide{Сколько верных соответствий изменилось?}
+  Один блок, 21 тестовая пара. В GraphSAGE родители и дети раздельно.
+  \par\smallskip
+  \centering
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    Вариант & Верных & Лишних & Только у исходного & Только у варианта \\
+    \midrule
+    Исходный граф & 180 & 43 & --- & --- \\
+    Случайные связи 1 & 177 & 55 & 7 & 4 \\
+    Случайные связи 2 & 177 & 47 & 6 & 3 \\
+    Случайные связи 3 & 177 & 44 & 6 & 3 \\
+    MLP & 184 & 55 & 2 & 6 \\
+    MiniLM & 155 & 71 & 39 & 14 \\
+    \bottomrule
+  \end{tabular}
+  \par\medskip
+  {\captionfont Два правых столбца учитывают только верные соответствия.\par}
+  \conclusion{По сравнению с MLP сеть GraphSAGE на исходных графах дала
+    на 12 ложных ответов меньше, но пропустила на четыре верные пары больше.}
+\end{frame}
+
+\begin{frame}{Как один тест влияет на разницу средних}
+  \markslide{Как один тест влияет на разницу средних}
+  Тест \textbf{ekaw и iasted}: десять эталонных соответствий.
+  Один блок, в GraphSAGE родители и дети раздельно. Порог выбрали на валидации.
+  \par\smallskip
+  \centering
+  \begin{tabular}{@{}lrrrrr@{}}
+    \toprule
+    Модель & Порог & Верных & Лишних & F1 & F1 при $\tau=0{,}95$ \\
+    \midrule
+    MLP & 0,90 & 10 & 8 & 0,714 & 0,947 \\
+    \rowcolor{pale}
+    GraphSAGE & 0,95 & 10 & 0 & 1,000 & 1,000 \\
+    Случайные связи 1 & 0,90 & 10 & 7 & 0,741 & 1,000 \\
+    Случайные связи 2 & 0,90 & 9 & 7 & 0,692 & 0,947 \\
+    Случайные связи 3 & 0,90 & 10 & 6 & 0,769 & 0,947 \\
+    \bottomrule
+  \end{tabular}
+  \par\smallskip
+  {\captionfont Последний столбец — дополнительный пересчёт с единым порогом без переобучения.\par}
+  \conclusion{Средний F1 на остальных 20 парах с порогами из валидации:
+    \textbf{MLP — 0,756}, GraphSAGE — 0,752, со случайными соседями — 0,752.}
+\end{frame}
+
+\end{document}
